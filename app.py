@@ -1,30 +1,38 @@
 import os
+import subprocess
 import tempfile
+import numpy as np
 import streamlit as st
 from faster_whisper import WhisperModel
 
 st.set_page_config(page_title="Audio & Video Transcriber", layout="wide")
 st.title("Audio & Video Transcriber")
 
-# Sidebar settings
 with st.sidebar:
     st.header("Settings")
     model_size = st.selectbox(
         "Whisper Model Size",
-        options=["tiny", "base", "small", "medium", "large-v3"],
+        options=["tiny", "base", "small"],
         index=1,
-        help="Larger models are more accurate but take longer on CPU."
+        help="Use 'tiny' or 'base' on Streamlit Cloud to stay within the 1 GB RAM limit."
     )
-    use_vad = st.checkbox(
-        "Skip Silence (VAD Filter)",
-        value=True,
-        help="Speeds up transcription on long recordings by filtering out silence."
-    )
+    use_vad = st.checkbox("Skip Silence (VAD Filter)", value=True)
     include_timestamps = st.checkbox("Show Timestamps", value=True)
 
 @st.cache_resource
 def load_model(size: str):
     return WhisperModel(size, device="cpu", compute_type="int8")
+
+def load_audio_ffmpeg(file_path: str, sr: int = 16000) -> np.ndarray:
+    """Decode any audio/video file to 16kHz mono float32 PCM via ffmpeg."""
+    cmd = [
+        "ffmpeg", "-nostdin", "-threads", "0",
+        "-i", file_path,
+        "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", str(sr),
+        "-"
+    ]
+    out = subprocess.run(cmd, capture_output=True, check=True).stdout
+    return np.frombuffer(out, np.int16).flatten().astype(np.float32) / 32768.0
 
 def format_timestamp(seconds: float) -> str:
     hrs = int(seconds // 3600)
@@ -46,13 +54,15 @@ if uploaded_file is not None:
         model = load_model(model_size)
         suffix = os.path.splitext(uploaded_file.name)[1]
 
-        # Write uploaded bytes to a temporary file so FFmpeg can stream it from disk
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp_file:
             tmp_file.write(uploaded_file.getbuffer())
             tmp_path = tmp_file.name
 
         try:
-            segments, info = model.transcribe(tmp_path, vad_filter=use_vad)
+            with st.spinner("Decoding audio with FFmpeg..."):
+                audio_array = load_audio_ffmpeg(tmp_path)
+
+            segments, info = model.transcribe(audio_array, vad_filter=use_vad)
             st.caption(
                 f"Detected language: **{info.language}** "
                 f"({info.language_probability:.0%} confidence) | "
@@ -73,12 +83,10 @@ if uploaded_file is not None:
                 end_ts = format_timestamp(segment.end)
                 srt_blocks.append(f"{idx}\n{start_ts} --> {end_ts}\n{text}\n")
 
-                # Update progress bar based on audio timestamp
                 if info.duration > 0:
                     pct = min(segment.end / info.duration, 1.0)
                     progress_bar.progress(pct, text=f"Transcribing... {pct:.0%}")
 
-                # Stream live transcript in UI
                 if include_timestamps:
                     display_text = "\n\n".join(
                         f"**[{b.splitlines()[1].split(' --> ')[0]}]** {b.splitlines()[2]}"
@@ -91,7 +99,6 @@ if uploaded_file is not None:
 
             progress_bar.progress(1.0, text="Transcription complete!")
 
-            # Download buttons
             col1, col2 = st.columns(2)
             base_name = os.path.splitext(uploaded_file.name)[0]
 

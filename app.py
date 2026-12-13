@@ -1,6 +1,7 @@
 import os
 import subprocess
 import tempfile
+import imageio_ffmpeg
 import numpy as np
 import streamlit as st
 from faster_whisper import WhisperModel
@@ -8,6 +9,7 @@ from faster_whisper import WhisperModel
 st.set_page_config(page_title="Audio & Video Transcriber", layout="wide")
 st.title("Audio & Video Transcriber")
 
+# Sidebar settings
 with st.sidebar:
     st.header("Settings")
     model_size = st.selectbox(
@@ -16,7 +18,11 @@ with st.sidebar:
         index=1,
         help="Use 'tiny' or 'base' on Streamlit Cloud to stay within the 1 GB RAM limit."
     )
-    use_vad = st.checkbox("Skip Silence (VAD Filter)", value=True)
+    use_vad = st.checkbox(
+        "Skip Silence (VAD Filter)",
+        value=True,
+        help="Speeds up transcription on long recordings by filtering out silence."
+    )
     include_timestamps = st.checkbox("Show Timestamps", value=True)
 
 @st.cache_resource
@@ -24,9 +30,10 @@ def load_model(size: str):
     return WhisperModel(size, device="cpu", compute_type="int8")
 
 def load_audio_ffmpeg(file_path: str, sr: int = 16000) -> np.ndarray:
-    """Decode any audio/video file to 16kHz mono float32 PCM via ffmpeg."""
+    """Decode any audio/video file to 16kHz mono float32 PCM via bundled ffmpeg."""
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
-        "ffmpeg", "-nostdin", "-threads", "0",
+        ffmpeg_exe, "-nostdin", "-threads", "0",
         "-i", file_path,
         "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", str(sr),
         "-"
@@ -59,7 +66,7 @@ if uploaded_file is not None:
             tmp_path = tmp_file.name
 
         try:
-            with st.spinner("Decoding audio with FFmpeg..."):
+            with st.spinner("Decoding audio..."):
                 audio_array = load_audio_ffmpeg(tmp_path)
 
             segments, info = model.transcribe(audio_array, vad_filter=use_vad)
